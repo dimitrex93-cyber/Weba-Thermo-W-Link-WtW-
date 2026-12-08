@@ -39,9 +39,10 @@ Um den I2C-Bus (Display und Sensoren) über mehrere Meter stabil zu übertragen,
 Der Code läuft **nicht** im DeepSleep, sondern in einer durchgehenden Endlosschleife (`loop`). Das hat entscheidende Vorteile für die Stabilität des W-Bus:
 
 1. **Der 30-Minuten-Timer:** Die Heizung läuft maximal 30 Minuten. Die Zeit wird präzise über die interne Uhr des ESP (`millis()`) heruntergezählt, ohne das System zu blockieren.
-2. **Der "Heartbeat":** Die Webasto erwartet regelmäßige Signale. Der ESP sendet im Hintergrund kontinuierlich den "Heizen"-Befehl über den W-Bus. Bleibt das Signal aus, schaltet die Heizung sicherheitshalber ab.
-3. **Der Hard-Stop:** Nach exakt 30 Minuten (oder bei manueller Abschaltung / Unterspannung) feuert der ESP einen harten W-Bus Stopp-Befehl und legt das Display schlafen.
-4. **Batterieschutz:** Sinkt die Spannung der Autobatterie unter einen kritischen Wert (z.B. 11.5V), wird die Heizung sofort beendet, damit der Motor noch gestartet werden kann.
+2. **Der "Heartbeat" (alle 5 Minuten):** Der ESP prüft während des Betriebs, ob die Heizung tatsächlich läuft — nicht per W-Bus-Abfrage (die würde die laufende Heizung stören), sondern über die Strommessung des INA226. Zieht die Heizung über mehrere Heartbeats keine Leistung, landet das als `ERR_HEATER_NO_POWER` im Fehler-Log.
+3. **Der Hard-Stop:** Nach exakt 30 Minuten (oder bei manueller Abschaltung / Unterspannung) feuert der ESP einen harten W-Bus-Stopp-Befehl und legt das Display schlafen. **Schlägt der Stopp fehl, bleibt der Zustand "Heizung läuft"** und der Befehl wird alle 15 Sekunden wiederholt — die Firmware tut nie so, als wäre die Heizung aus.
+4. **Batterieschutz:** Unterspannung löst den Zwangsstopp aus — `BATTERY_CRITICAL_VOLTAGE` 9,5 V (Stopp), `BATTERY_LOW_VOLTAGE` 10,5 V (Warnung), konfiguriert in `include/config.h`.
+5. **Fehlerbehandlung ohne Stillstand:** Ein fehlgeschlagener Start/Stopp legt das Gerät nicht mehr lahm. Sensoren, Display, Batterieüberwachung und die ESP-NOW-Fernbedienung laufen weiter; der Befehl wird alle 15 Sekunden wiederholt (`FAULT_RETRY_INTERVAL_MS`) und der Fehler im Log vermerkt. Ein STOP von der Fernbedienung wird dabei sofort ausgeführt.
 
 ---
 
@@ -105,6 +106,17 @@ pio run -t upload -e esp8266 --upload-port /dev/ttyUSB0
 ```bash
 pio device monitor -b 115200 --port /dev/ttyUSB0
 ```
+
+### Serien-Konsole im Betrieb
+
+Während das Gerät läuft, versteht die Firmware diese Befehle (jeweils mit Enter):
+
+- `DEBUG?` – Messwerte, Heizstatus und kumulierte Energie ausgeben
+- `STATUS?` – kompakte Zustandszeile inkl. Fehlerzustand (`fault=`) und ESP-NOW-Link
+- `TIME?` – logische Zeit als Datum/Uhrzeit
+- `SETUNIX=<unix>` – Unix-Zeit setzen (wird im RTC-Speicher gehalten)
+
+In den ersten 1,2 Sekunden nach dem Start werden `SETUNIX=` und `TIME?` ebenfalls angenommen.
 
 ## 8. ESP-NOW Kopplung (mit Weba-Remote)
 

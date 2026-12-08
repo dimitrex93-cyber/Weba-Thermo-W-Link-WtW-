@@ -63,6 +63,9 @@
 #define WBUS_RESPONSE_TIMEOUT_MS 1000
 #define I2C_INIT_DELAY_MS 10
 #define WBUS_INIT_DELAY_MS 50
+// Fehler-Latch: Statt das Gerät stillzulegen, wird der fehlgeschlagene
+// Vorgang in diesem Intervall wiederholt (siehe main_optimized.cpp).
+#define FAULT_RETRY_INTERVAL_MS 15000
 
 // ============================================================
 // SERIAL & I2C CONFIGURATION
@@ -83,6 +86,15 @@
 // ============================================================
 #define BATTERY_LOW_VOLTAGE 10.5f
 #define BATTERY_CRITICAL_VOLTAGE 9.5f
+
+// ============================================================
+// HEIZUNGS-PLAUSIBILITÄT
+// ============================================================
+// isHeaterReady(true) kann die laufende Heizung nicht abfragen, ohne sie
+// zu stören. Ersatz: über den INA226 prüfen, ob überhaupt Strom fließt.
+// Erst nach mehreren Heartbeats ohne Leistung wird geloggt (kein Stopp!).
+#define HEATER_MIN_POWER_W 20.0f
+#define HEATER_POWER_CHECK_MISSES 3
 
 // ============================================================
 // SENSOR UPDATE INTERVALS

@@ -12,6 +12,14 @@ class DataManager {
 private:
   RTCData rtcData = {0};
   bool rtcValid = false;
+
+  // millis()-Überlauf (49,7 Tage): ohne Zähler springt die logische Zeit
+  // nach hinten und laufende Heiz-Timer würden sofort als "abgelaufen"
+  // gelten. Da Deep Sleep derzeit deaktiviert ist, läuft millis() dauerhaft
+  // weiter – der Zähler hält getCurrentTime() monoton.
+  mutable uint32_t lastMillisSeen = 0;
+  mutable uint32_t millisWrapCount = 0;
+  static constexpr uint32_t MILLIS_WRAP_PERIOD_S = 4294967UL;  // 2^32 ms
   
 public:
   bool initialize() {
@@ -82,10 +90,20 @@ public:
     }
 
     rtcData.lastSleepDuration_s = 0;
+
+    // Nach einem Reset (auch künftigem Deep-Sleep-Wake) startet millis() neu –
+    // Überlauf-Zähler zurücksetzen, damit kein falscher Wrap erkannt wird.
+    lastMillisSeen = 0;
+    millisWrapCount = 0;
   }
 
   uint32_t getCurrentTime() const {
-    return rtcData.startTick + (millis() / 1000);
+    uint32_t nowMs = millis();
+    if (nowMs < lastMillisSeen) {
+      millisWrapCount++;                 // 49,7-Tage-Überlauf von millis()
+    }
+    lastMillisSeen = nowMs;
+    return rtcData.startTick + (millisWrapCount * MILLIS_WRAP_PERIOD_S) + (nowMs / 1000UL);
   }
 
   void setUnixTime(uint32_t unixTime, uint32_t currentTick) {

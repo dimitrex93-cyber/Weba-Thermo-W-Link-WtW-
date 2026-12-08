@@ -12,10 +12,38 @@ public:
   static constexpr uint8_t ERR_HEATER_OFFLINE    = 0x02;  // startHeater() failed
   static constexpr uint8_t ERR_STOP_FAILED       = 0x03;  // stopHeater() failed
   static constexpr uint8_t ERR_BATTERY_LOW       = 0x04;  // forced stop: battery under threshold
+  static constexpr uint8_t ERR_HEATER_NO_POWER   = 0x05;  // heating active but no current flow
 
 private:
   static constexpr const char* LOG_DIR = "/logs";
   bool initialized = false;
+
+  // CSV-Feld sicher schreiben: Text mit Komma/Anführungszeichen wird
+  // gequotet (verdoppelte Quotes), sonst zerlegt es die Spalten.
+  static void writeCsvField(File& f, const char* value) {
+    bool needsQuoting = false;
+    for (const char* p = value; *p; ++p) {
+      if (*p == ',' || *p == '"' || *p == '\n' || *p == '\r') {
+        needsQuoting = true;
+        break;
+      }
+    }
+    if (!needsQuoting) {
+      f.print(value);
+      return;
+    }
+    f.print('"');
+    for (const char* p = value; *p; ++p) {
+      if (*p == '"') {
+        f.print("\"\"");
+      } else if (*p == '\n' || *p == '\r') {
+        f.print(' ');
+      } else {
+        f.print(*p);
+      }
+    }
+    f.print('"');
+  }
 
   // Build  "/logs/<prefix>_YYYY-MM.csv"  from a "DD.MM.YYYY_HH:MM:SS" timestamp.
   // Falls back to "/logs/<prefix>_unsync.csv" when timestamp is "UNSYNC".
@@ -115,12 +143,9 @@ public:
     File f = LittleFS.open(path, "a");
     if (!f) return false;
 
-    f.printf("%s,0x%02X,%s,%.2f,%.1f\n",
-             timestamp,
-             (unsigned)errorCode,
-             errorText,
-             battV,
-             tempC);
+    f.printf("%s,0x%02X,", timestamp, (unsigned)errorCode);
+    writeCsvField(f, errorText);
+    f.printf(",%.2f,%.1f\n", battV, tempC);
     f.close();
     return true;
   }

@@ -27,10 +27,20 @@ EspNowBridge espNow;
 
 RuntimeState state = {0};
 bool runStartupCarousel = false;
-bool latchedError = false;
 uint32_t nextCycleDueMs = 0;
 uint32_t nextHeartbeatDueTick = 0;
 uint32_t nextDisplayFrameDueMs = 0;
+
+// Fehlerbehandlung (Review 08.12.2026): Das frühere Flag `latchedError`
+// hielt das Gerät mit while(true) bzw. einem vorzeitigen return in loop()
+// an – ohne Sensorabtastung, ohne Batterieüberwachung, ohne Reaktion auf
+// die Fernbedienung. Jetzt wird der fehlgeschlagene Vorgang zyklisch
+// wiederholt, während das Gerät weiterläuft.
+enum FaultAction : uint8_t { FAULT_NONE = 0, FAULT_START, FAULT_STOP };
+FaultAction faultAction = FAULT_NONE;
+const char* faultTrigger = "";
+uint32_t faultRetryDueMs = 0;
+uint8_t heaterPowerMisses = 0;
 
 // Forward declarations
 void handleWakeReason(rst_info* resetInfo);
@@ -43,7 +53,14 @@ void processHeatingStatus(bool forcedStop);
 void goToSleep();
 void printDebugInfo();
 void handleSerialTimeSync();
+void handleSerialCommands();
 void formatTimestamp(uint32_t logicalTime, char* out, size_t outSize);
+bool commandStartHeater();
+bool commandStopHeater();
+void enterFault(FaultAction action, const char* trigger);
+void clearFault(const char* reason);
+void serviceFault();
+bool checkHeaterPowerPlausible();
 
 // ============================================================
 // SETUP
@@ -113,11 +130,11 @@ void setup() {
     display.zeigeHeizFeedback(state, 3);
   }
 
-  if (latchedError) {
-    Serial.println("Latched error active, waiting for manual reset");
-    while (true) {
-      delay(250);
-    }
+  if (faultAction != FAULT_NONE) {
+    // Bewusst KEIN while(true) mehr: Das Gerät bleibt bedienbar und die
+    // Batterieüberwachung läuft weiter (siehe serviceFault()).
+    Serial.println("! Fehler beim Start - Wiederholung im Hintergrund");
+    faultRetryDueMs = millis() + FAULT_RETRY_INTERVAL_MS;
   }
 
   // Kontinuierlicher Betrieb: loop() uebernimmt den zyklischen Ablauf.
@@ -133,8 +150,11 @@ void setup() {
 }
 
 void loop() {
-  if (latchedError) {
-    delay(250);
+  handleSerialCommands();
+
+  if (faultAction != FAULT_NONE) {
+    serviceFault();
+    delay(10);
     return;
   }
 
@@ -181,17 +201,28 @@ void loop() {
     }
 
     if ((int32_t)(nowTick - nextHeartbeatDueTick) >= 0) {
-      digitalWrite(LED_YELLOW, HIGH);
       // WICHTIG (Review 04.08.2026): bei laufender Heizung KEINEN
       // STOP-Ping senden (früher schaltete der Heartbeat die Heizung ab).
-      bool heartbeatOk = wbus.isHeaterReady(true);
-      digitalWrite(LED_YELLOW, LOW);
+      // Statt isHeaterReady(true) (lieferte immer true) wird über den
+      // INA226 geprüft, ob überhaupt Heizleistung fließt (Review 08.12.2026).
+      bool heartbeatOk = checkHeaterPowerPlausible();
+
+      if (!heartbeatOk) {
+        char ts[24];
+        formatTimestamp(nowTick, ts, sizeof(ts));
+        logger.appendErrorLog(ts, LogManager::ERR_HEATER_NO_POWER,
+                              "Keine Heizleistung",
+                              state.batterieSpannung, state.innenTemperatur);
+        heaterPowerMisses = 0;   // nächste Serie neu bewerten
+      }
 
       #if ENABLE_SERIAL_DEBUG
       if (heartbeatOk) {
-        Serial.printf(">> Heartbeat: Heizung antwortet (t=%lu s)\n", (unsigned long)nowTick);
+        Serial.printf(">> Heartbeat: Heizung zieht Strom (t=%lu s, %.1f W)\n",
+                      (unsigned long)nowTick, state.batterieLeistung);
       } else {
-        Serial.printf("! Heartbeat: Keine Antwort von Heizung (t=%lu s)\n", (unsigned long)nowTick);
+        Serial.printf("! Heartbeat: keine Heizleistung (t=%lu s, %.1f W)\n",
+                      (unsigned long)nowTick, state.batterieLeistung);
       }
       #endif
 
@@ -262,76 +293,203 @@ void handleEspNowCommand(EspNowCommandType cmd) {
   }
 }
 
+// Sendet START und pflegt den Zustand nur bei Erfolg. true = Heizung läuft.
+bool commandStartHeater() {
+  digitalWrite(LED_YELLOW, HIGH);  // Yellow ON – W-Bus active
+  wbus.begin();
+  bool ready = wbus.isHeaterReady();
+  bool started = ready && wbus.startHeater();
+  wbus.end();
+  digitalWrite(LED_YELLOW, LOW);   // Yellow OFF – W-Bus done
+
+  if (!started) {
+    return false;
+  }
+
+  data.setHeatingActive(true, data.getCurrentTime());
+  data.updateLastLogTime(data.getCurrentTime());
+  data.setDisplayActive(true);
+  data.setDisplayPage(PAGE_STATUS);
+  power.startHeating();
+  state.aktuelleZeit = data.getCurrentTime();
+  state.restzeit = HEATING_DURATION_S;
+  heaterPowerMisses = 0;
+  return true;
+}
+
+// Sendet STOP und pflegt den Zustand nur bei Erfolg. true = Heizung ist aus.
+bool commandStopHeater() {
+  digitalWrite(LED_YELLOW, HIGH);  // Yellow ON – W-Bus active
+  wbus.begin();
+  bool stopped = wbus.stopHeater();
+  wbus.end();
+  digitalWrite(LED_YELLOW, LOW);   // Yellow OFF – W-Bus done
+
+  if (!stopped) {
+    return false;
+  }
+
+  data.setHeatingActive(false, 0);
+  data.setDisplayActive(false);
+  data.setDisplayPage(PAGE_STATUS);
+  power.stopHeating();
+  state.restzeit = 0;
+  heaterPowerMisses = 0;
+  return true;
+}
+
 void startHeatingFromRemote(const char* triggerLine1) {
   display.showMessage(triggerLine1, "Pruefe Heizung");
 
-  digitalWrite(LED_YELLOW, HIGH);  // Yellow ON – W-Bus active
-  wbus.begin();
-  if (!wbus.isHeaterReady()) {
-    char ts[24];
-    formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
-    logger.appendErrorLog(ts, LogManager::ERR_HEATER_NOT_READY,
-                          "Heizung nicht bereit",
-                          state.batterieSpannung, state.innenTemperatur);
-    data.setDisplayActive(true);
-    display.turnOn();
-    display.showPersistentStatus("Fehler", "Heizung nicht rdy");
-    latchedError = true;
-  } else if (wbus.startHeater()) {
-    runStartupCarousel = true;
-    data.setHeatingActive(true, data.getCurrentTime());
-    data.updateLastLogTime(data.getCurrentTime());
-    data.setDisplayActive(true);
-    data.setDisplayPage(PAGE_STATUS);
-    data.updateLastDisplayTime(0);
-    power.startHeating();
-    state.aktuelleZeit = data.getCurrentTime();
-    state.restzeit = HEATING_DURATION_S;
-    sensors.readAll(state, true);
-    display.turnOn();
-    display.setCurrentPage(data.getDisplayPage());
-    display.update(state);
-    data.setDisplayPage(display.getCurrentPage());
-    data.updateLastDisplayTime(state.aktuelleZeit);
-    espNow.requestImmediateStatus();
-  } else {
-    char ts[24];
-    formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
-    logger.appendErrorLog(ts, LogManager::ERR_HEATER_OFFLINE,
-                          "Heater start fehlgeschlagen",
-                          state.batterieSpannung, state.innenTemperatur);
-    data.setDisplayActive(false);
-    display.turnOn();
-    display.showPersistentStatus("Fehler", "Heater offline");
-    latchedError = true;
+  if (!commandStartHeater()) {
+    // Früher: latchedError = true -> Gerät stand bis zum Stromausfall still.
+    enterFault(FAULT_START, triggerLine1);
+    return;
   }
-  wbus.end();
-  digitalWrite(LED_YELLOW, LOW);   // Yellow OFF – W-Bus done
+
+  runStartupCarousel = true;
+  data.updateLastDisplayTime(0);
+  sensors.readAll(state, true);
+  display.turnOn();
+  display.setCurrentPage(data.getDisplayPage());
+  display.update(state);
+  data.setDisplayPage(display.getCurrentPage());
+  data.updateLastDisplayTime(state.aktuelleZeit);
+  espNow.requestImmediateStatus();
 }
 
 void stopHeatingFromRemote(const char* triggerLine1) {
   display.showMessage(triggerLine1, "Stoppe Heizung");
-  digitalWrite(LED_YELLOW, HIGH);
-  wbus.begin();
-  if (wbus.stopHeater()) {
-    data.setHeatingActive(false, 0);
-    data.setDisplayActive(false);
-    data.setDisplayPage(PAGE_STATUS);
-    power.stopHeating();
-    state.restzeit = 0;
-    display.showHeaterOffFeedback();
-    espNow.requestImmediateStatus();
-  } else {
-    char ts[24];
-    formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
+
+  if (!commandStopHeater()) {
+    enterFault(FAULT_STOP, triggerLine1);
+    return;
+  }
+
+  display.showHeaterOffFeedback();
+  espNow.requestImmediateStatus();
+}
+
+// ============================================================
+// FAULT HANDLING (nicht blockierend, Review 08.12.2026)
+// ============================================================
+void enterFault(FaultAction action, const char* trigger) {
+  faultAction = action;
+  faultTrigger = trigger ? trigger : "";
+  faultRetryDueMs = millis() + FAULT_RETRY_INTERVAL_MS;
+
+  char ts[24];
+  formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
+  if (action == FAULT_STOP) {
     logger.appendErrorLog(ts, LogManager::ERR_STOP_FAILED,
                           "Stop fehlgeschlagen",
                           state.batterieSpannung, state.innenTemperatur);
-    display.showPersistentStatus("Stop fehlgeschl.", "Pruefen");
-    latchedError = true;
+  } else {
+    logger.appendErrorLog(ts, LogManager::ERR_HEATER_OFFLINE,
+                          "Start fehlgeschlagen",
+                          state.batterieSpannung, state.innenTemperatur);
   }
-  wbus.end();
-  digitalWrite(LED_YELLOW, LOW);
+
+  data.setDisplayActive(true);
+  display.turnOn();
+  display.showPersistentStatus(action == FAULT_STOP ? "Stop fehlgeschl."
+                                                    : "Start fehlgeschl.",
+                               "Wiederholung...");
+
+  #if ENABLE_SERIAL_DEBUG
+  Serial.printf("! FAULT %s (Ausloeser: %s) - Wiederholung alle %u s\n",
+                action == FAULT_STOP ? "STOP" : "START",
+                faultTrigger,
+                (unsigned)(FAULT_RETRY_INTERVAL_MS / 1000));
+  #endif
+}
+
+void clearFault(const char* reason) {
+  #if ENABLE_SERIAL_DEBUG
+  Serial.printf(">> Fehler behoben: %s\n", reason ? reason : "");
+  #endif
+  faultAction = FAULT_NONE;
+  faultTrigger = "";
+  // Nur ausschalten, wenn keine Heizung läuft – sonst würde der gerade
+  // erfolgreich gestartete Zyklus sofort wieder dunkel.
+  if (!data.isHeatingActive()) {
+    data.setDisplayActive(false);
+  }
+  data.setDisplayPage(PAGE_STATUS);
+}
+
+// Läuft statt des früheren "delay(250); return;" – Sensoren, Fernbedienung
+// und Anzeige bleiben aktiv, der fehlgeschlagene Befehl wird wiederholt.
+void serviceFault() {
+  uint32_t nowMs = millis();
+  state.aktuelleZeit = data.getCurrentTime();
+
+  // Restzeit weiterführen, damit die Fernbedienung keinen eingefrorenen
+  // Countdown anzeigt.
+  if (data.isHeatingActive()) {
+    state.restzeit = data.getRemainingHeatingTime(state.aktuelleZeit);
+  } else {
+    state.restzeit = 0;
+  }
+
+  sensors.readAll(state);
+  espNow.updateStatusSnapshot(state, data.isHeatingActive(), state.restzeit, state.aktuelleZeit);
+  espNow.loop(state.aktuelleZeit);
+  display.setEspNowLinkAlive(espNow.isLinkAlive(millis(), 20000));
+
+  EspNowCommandType pendingCmd = ESPNOW_CMD_NONE;
+  if (espNow.popPendingCommand(pendingCmd)) {
+    if (pendingCmd == ESPNOW_CMD_STOP_HEATER) {
+      if (faultAction == FAULT_START) {
+        clearFault("STOP von Fernbedienung");   // Startversuch verwerfen
+      } else {
+        faultRetryDueMs = nowMs;                // STOP sofort versuchen
+      }
+    } else if (pendingCmd == ESPNOW_CMD_START_HEATER && faultAction == FAULT_START) {
+      faultRetryDueMs = nowMs;                  // erneuter Startversuch sofort
+    }
+  }
+
+  if ((int32_t)(nowMs - faultRetryDueMs) < 0) {
+    return;
+  }
+  faultRetryDueMs = nowMs + FAULT_RETRY_INTERVAL_MS;
+
+  if (faultAction == FAULT_STOP) {
+    if (commandStopHeater()) {
+      display.showHeaterOffFeedback();
+      espNow.requestImmediateStatus();
+      clearFault("Stop erfolgreich");
+    }
+  } else if (faultAction == FAULT_START) {
+    if (commandStartHeater()) {
+      sensors.readAll(state, true);
+      display.turnOn();
+      display.setCurrentPage(data.getDisplayPage());
+      display.update(state);
+      data.setDisplayPage(display.getCurrentPage());
+      espNow.requestImmediateStatus();
+      clearFault("Start erfolgreich");
+    }
+  }
+}
+
+// isHeaterReady(true) meldete bisher immer "true" – die laufende Heizung
+// lässt sich per W-Bus nicht abfragen, ohne sie zu stören. Ersatz:
+// Plausibilisierung über den INA226 (es muss Leistung fließen).
+// Betrag, weil die Stromrichtung je nach Verkabelung negativ sein kann.
+bool checkHeaterPowerPlausible() {
+  if (state.ina226Status != SENSOR_OK) {
+    return true;                    // keine Messung -> keine Aussage
+  }
+  if (fabs(state.batterieLeistung) >= HEATER_MIN_POWER_W) {
+    heaterPowerMisses = 0;
+    return true;
+  }
+  if (heaterPowerMisses < 255) {
+    heaterPowerMisses++;
+  }
+  return (heaterPowerMisses < HEATER_POWER_CHECK_MISSES);
 }
 
 void handleTimerWake() {
@@ -370,21 +528,16 @@ void processHeatingStatus(bool forcedStop) {
                             "Zwangsstopp Batterie",
                             state.batterieSpannung, state.innenTemperatur);
     }
-    digitalWrite(LED_YELLOW, HIGH);  // Yellow ON – W-Bus active
-    wbus.begin();
-    if (wbus.stopHeater()) {
+    // Schlägt der STOP fehl, bleibt der Zustand "Heizung läuft": sonst
+    // betrachtet die Firmware eine weiterlaufende Heizung als aus – ohne
+    // Timer, ohne Batterieüberwachung, ohne weitere Logs.
+    if (commandStopHeater()) {
       display.showHeaterOffFeedback();
+      data.setDisplayPage(PAGE_STATUS);
     } else {
-      display.showMessage("Stop fehlgeschl.", "Pruefen");
+      enterFault(FAULT_STOP, forcedStop ? "Batterie-Zwangsstopp"
+                                        : "Heizdauer abgelaufen");
     }
-    wbus.end();
-    digitalWrite(LED_YELLOW, LOW);   // Yellow OFF – W-Bus done
-    
-    data.setHeatingActive(false, 0);
-    data.setDisplayActive(false);
-    data.setDisplayPage(PAGE_STATUS);
-    power.stopHeating();
-    state.restzeit = 0;
   } else {
     // Still heating
     state.restzeit = HEATING_DURATION_S - elapsedTime;
@@ -532,6 +685,60 @@ void handleSerialTimeSync() {
       formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
       Serial.printf("TIME=%s\n", ts);
       break;
+    }
+  }
+}
+
+// Nicht blockierende Serienkonsole im Betrieb (Review 08.12.2026):
+//   DEBUG?      – Messwerte ausgeben (macht printDebugInfo() nutzbar)
+//   STATUS?     – kompakte Zustandszeile inkl. Fehlerzustand
+//   TIME?       – logische Zeit als Datum/Uhrzeit
+//   SETUNIX=<n> – Unix-Zeit setzen
+void handleSerialCommands() {
+  if (!Serial.available()) {
+    return;
+  }
+
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  if (line.length() == 0) {
+    return;
+  }
+
+  if (line == "DEBUG?") {
+    printDebugInfo();
+    return;
+  }
+
+  if (line == "STATUS?") {
+    char ts[24];
+    formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
+    Serial.printf("STATUS t=%lu (%s) heizung=%u rest=%lu fault=%u power=%.1fW link=%u\n",
+                  (unsigned long)data.getCurrentTime(),
+                  ts,
+                  data.isHeatingActive() ? 1U : 0U,
+                  (unsigned long)state.restzeit,
+                  (unsigned)faultAction,
+                  state.batterieLeistung,
+                  espNow.isLinkAlive(millis(), 20000) ? 1U : 0U);
+    return;
+  }
+
+  if (line == "TIME?") {
+    char ts[24];
+    formatTimestamp(data.getCurrentTime(), ts, sizeof(ts));
+    Serial.printf("TIME=%s\n", ts);
+    return;
+  }
+
+  if (line.startsWith("SETUNIX=")) {
+    uint32_t unixVal = (uint32_t)line.substring(8).toInt();
+    if (unixVal > 1000000000UL) {
+      data.setUnixTime(unixVal, data.getCurrentTime());
+      data.save();
+      Serial.printf("TIME OK: unix=%lu\n", (unsigned long)unixVal);
+    } else {
+      Serial.println("TIME ERR: invalid unix");
     }
   }
 }
