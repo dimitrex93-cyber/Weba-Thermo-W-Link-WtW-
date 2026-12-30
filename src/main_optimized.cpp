@@ -44,7 +44,7 @@ uint8_t heaterPowerMisses = 0;
 
 // Forward declarations
 void handleWakeReason(rst_info* resetInfo);
-void handleFunkSignal();
+void handleButton();
 void handleEspNowCommand(EspNowCommandType cmd);
 void startHeatingFromRemote(const char* triggerLine1);
 void stopHeatingFromRemote(const char* triggerLine1);
@@ -78,6 +78,10 @@ void setup() {
   digitalWrite(LED_GREEN,  HIGH);  
   digitalWrite(LED_YELLOW, LOW);   
 
+  // Taster (v6): GPIO0 mit internem Pull-up – am P2-PCB kommt zusätzlich
+  // ein externer 10-k-Pull-up (Boot-Strapping: GPIO0 muss beim Booten HIGH sein).
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
   // Initialize subsystems
   Wire.begin(I2C_SDA, I2C_SCL);   
   Wire.setClock(I2C_CLOCK);
@@ -95,6 +99,8 @@ void setup() {
     Serial.println("! Display initialization failed");
   }
 
+  // RST-Tastendruck am Board (REASON_EXT_SYS_RST) zeigt nur das Logo –
+  // kein Heizungs-Trigger mehr (v6, 433-MHz-Wake entfallen).
   if (resetInfo->reason == REASON_EXT_SYS_RST) {
     display.showStartupLogo(1500);
   }
@@ -151,6 +157,7 @@ void setup() {
 
 void loop() {
   handleSerialCommands();
+  handleButton();
 
   if (faultAction != FAULT_NONE) {
     serviceFault();
@@ -247,29 +254,13 @@ void loop() {
 // WAKE REASON HANDLING
 // ============================================================
 void handleWakeReason(rst_info* resetInfo) {
-  // REASON_EXT_SYS_RST (6): RST pulled low by the 433 MHz optocoupler.
-  //   Only this specific reason activates the heater.
-  // REASON_DEEP_SLEEP_AWAKE (5): normal timer wake – run sensor/heating check.
-  // All other reasons (power-on, WDT, exception, soft restart, …):
-  //   treat as a timer wake so no heating is accidentally triggered.
-  if (resetInfo->reason == REASON_EXT_SYS_RST) {
-    handleFunkSignal();
-  } else {
-    handleTimerWake();
-  }
-}
-
-void handleFunkSignal() {
-  #if ENABLE_SERIAL_DEBUG
-  Serial.println(">> 433 MHz signal received (RST wake via optocoupler)");
-  #endif
-
-  if (data.isHeatingActive()) {
-    stopHeatingFromRemote("Funk-Signal");
-    return;
-  }
-
-  startHeatingFromRemote("Funk-Signal");
+  // v6: Der 433-MHz-Wake existiert nicht mehr. Früher löste
+  // REASON_EXT_SYS_RST (Optokoppler zog RST low) einen Heizungs-Toggle
+  // aus – am HW-364A-Board erzeugt aber auch JEDER RST-Tastendruck diesen
+  // Reason. WICHTIG: Alle Reset-Gründe wie normalen Timer-Wake behandeln,
+  // sonst schaltet ein RST-Druck die laufende Heizung um.
+  (void)resetInfo;
+  handleTimerWake();
 }
 
 void handleEspNowCommand(EspNowCommandType cmd) {
@@ -291,6 +282,50 @@ void handleEspNowCommand(EspNowCommandType cmd) {
     default:
       break;
   }
+}
+
+// Taster am Cockpit (v6): kurz = Toggle, lang >= BUTTON_LONG_PRESS_MS = STOP.
+// Entprellung wie beim Remote (Review 08.12.2026): ohne Filter zählt ein
+// Preller beim Loslassen als zweite Flanke und löst einen Kurzdruck aus.
+// Guard wie im ESP-NOW-Pfad: START nur wenn aus, STOP nur wenn an.
+void handleButton() {
+  static bool rawDown = false;
+  static uint32_t rawChangeMs = 0;
+  static bool wasDown = false;
+  static uint32_t downSinceMs = 0;
+
+  uint32_t nowMs = millis();
+  bool nowDown = (digitalRead(BUTTON_PIN) == LOW);
+
+  if (nowDown != rawDown) {
+    rawDown = nowDown;
+    rawChangeMs = nowMs;
+    return;
+  }
+  if ((uint32_t)(nowMs - rawChangeMs) < BUTTON_DEBOUNCE_MS) {
+    return;
+  }
+
+  if (nowDown && !wasDown) {
+    downSinceMs = nowMs;
+  }
+
+  if (!nowDown && wasDown) {
+    uint32_t pressedMs = nowMs - downSinceMs;
+    if (pressedMs >= BUTTON_LONG_PRESS_MS) {
+      if (data.isHeatingActive()) {
+        stopHeatingFromRemote("Taster lang");
+      }
+    } else {
+      if (data.isHeatingActive()) {
+        stopHeatingFromRemote("Taster");
+      } else {
+        startHeatingFromRemote("Taster");
+      }
+    }
+  }
+
+  wasDown = nowDown;
 }
 
 // Sendet START und pflegt den Zustand nur bei Erfolg. true = Heizung läuft.

@@ -12,8 +12,13 @@
 // ACHTUNG (Review 04.08.2026): Stand auf 1 – damit wurde im Auto
 // keine echte Heizung gesteuert und alle Sensoren simuliert.
 // Für den Echtbetrieb im Fahrzeug MUSS hier 0 stehen.
+// v6: Für den Schreibtisch-Test NICHT hier 1 eintragen, sondern den
+// Env `esp8266-bench` bauen (setzt -DWORKBENCH_MODE=1). Der Wert hier
+// bleibt die Fahrzeug-Konfiguration.
 // ============================================================
+#ifndef WORKBENCH_MODE
 #define WORKBENCH_MODE 0
+#endif
 
 struct WerkbankState {
   bool heizungAktiv;

@@ -50,12 +50,21 @@ public:
     zeigeSeitenKarussell(state, 2);
   }
   // SW_I2C constructor: (rotation, reset, clock, data)
-  DisplayManager() : display(U8G2_R0, I2C_SCL, I2C_SDA, U8X8_PIN_NONE) {}
+  // v6: OLED des HW-364A-Boards hängt fest auf D5/D6 (GPIO14/12) –
+  // getrennt vom externen Sensor-Bus (Wire auf GPIO4/5).
+  DisplayManager() : display(U8G2_R0, OLED_SW_SCL, OLED_SW_SDA, U8X8_PIN_NONE) {}
   
   bool initialize(bool keepOn = false) {
+    // Bei manchen HW-364A-Chargen sind OLED-SCL/SDA vertauscht (D5/D6).
+    // U8g2 prüft beim begin() den I2C-ACK – schlägt er fehl, einmal mit
+    // getauschten Pins probieren, sonst bleibt die Anzeige still dunkel.
     if (!display.begin()) {
-      Serial.println("! OLED initialization failed");
-      return false;
+      u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_CLOCK, OLED_SW_SDA);
+      u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_DATA, OLED_SW_SCL);
+      if (!display.begin()) {
+        Serial.println("! OLED initialization failed");
+        return false;
+      }
     }
     if (keepOn) {
       display.setPowerSave(0);

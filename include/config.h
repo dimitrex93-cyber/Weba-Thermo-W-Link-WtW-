@@ -2,12 +2,16 @@
 #define CONFIG_H
 
 // ============================================================
-// PIN DEFINITIONS
+// PIN DEFINITIONS (Architektur v6: Cockpit = HW-364A-OLED-Modul)
 // ============================================================
-// 433 MHz module wakes ESP8266 via optocoupler on RST pin (energy efficient deep sleep)
-// No separate GPIO needed – wake is detected via reset reason (REASON_EXT_SYS_RST)
-#define W_BUS_TX D8                  // SoftwareSerial TX to SI9241A (GPIO15)
-#define W_BUS_RX D7                  // SoftwareSerial RX from SI9241A (GPIO13)
+// Architektur v6 (23.12.2026): Das Cockpit ist das Gehirn (ESP8266).
+// Kraftwerk hat KEINEN MCU – W-Bus läuft als Logikpegel über RJ45:
+//   TX (GPIO15) -> 2N7002-Levelshifter im Kraftwerk -> SI9241A TX+CS
+//   RX (GPIO13) <- Spannungsteiler 10k/15k <- SI9241A RX
+// Der alte 433-MHz-Wake existiert nicht mehr; das Cockpit läuft
+// dauerhaft (Versorgung 5 V über RJ45, ESP-NOW muss erreichbar sein).
+#define W_BUS_TX D8                  // SoftwareSerial TX zu SI9241A (GPIO15)
+#define W_BUS_RX D7                  // SoftwareSerial RX von SI9241A (GPIO13)
 
 // ============================================================
 // ESP-NOW LINK (ESP8266 <-> ESP32-C3 remote)
@@ -28,28 +32,44 @@
 #define ESPNOW_REMOTE_PEER_MAC_5 0x5C
 
 // ============================================================
-// I2C CONFIGURATION (SSD1306 OLED + sensors)
+// I2C CONFIGURATION
 // ============================================================
-// ACHTUNG (Review 04.08.2026): Werte waren gegeneinander vertauscht.
-// Laut README/Platine: SDA = GPIO12 (D6), SCL = GPIO14 (D5).
-#define I2C_SDA 12                   // SDA – GPIO12 (D6)
-#define I2C_SCL 14                   // SCL – GPIO14 (D5)
+// v6: Zwei getrennte Busse!
+//  - OLED des HW-364A-Boards: fest auf D5/D6 (GPIO14/12), als U8g2 SW_I2C
+//    in display_manager.h (belegt KEIN Wire; bei manchen Boards vertauscht
+//    -> Init-Probe in display_manager.h).
+//  - Externer Bus (AHT20, BMP280, INA226 über RJ45): D1/D2 (GPIO5/4),
+//    Arduino-Default, 2,2-k-Pull-ups an 3V3.
+// ACHTUNG (Review 04.08.2026): Die alten Werte waren gegeneinander
+// vertauscht (14/12). Für v6 gilt: 12/14 sind NUR noch OLED (SW_I2C).
+#define I2C_SDA 4                    // SDA externer Bus – GPIO4 (D2)
+#define I2C_SCL 5                    // SCL externer Bus – GPIO5 (D1)
+#define OLED_SW_SCL 14               // OLED SW_I2C Clock – GPIO14 (D5)
+#define OLED_SW_SDA 12               // OLED SW_I2C Data  – GPIO12 (D6)
 #define OLED_ADDR 0x3C               // SSD1306 I2C address
 // Die I2C adresse wird nicht genutzt, die standard adresse im OLED wird verwendet
 // ============================================================
-// RJ45 LED PINS
+// RJ45 LED PINS + TASTER (v6)
 // ============================================================
-#define LED_GREEN  4                 // Green  LED – power indicator (GPIO4 / D2)
-#define LED_YELLOW 5                 // Yellow LED – data bus activity  (GPIO5 / D1)
+// GPIO4/5 sind jetzt der externe I2C-Bus -> LEDs mussten umziehen.
+// GPIO16 (D0): kein Pull-up, Deep-Sleep-Pin (ungenutzt, Deep Sleep ist aus).
+// GPIO2 (D4):  ggf. parallele Onboard-LED des Moduls (spiegelt dann mit).
+#define LED_GREEN  16                // Green LED – power indicator (GPIO16 / D0)
+#define LED_YELLOW 2                 // Yellow LED – W-Bus activity   (GPIO2 / D4)
+#define BUTTON_PIN 0                 // Taster – GPIO0 (D3), INPUT_PULLUP;
+                                     // Flash-Modus-Taste wie NodeMCU: am P2-PCB
+                                     // 10-k-Pull-up an 3V3 vorsehen
+#define BUTTON_DEBOUNCE_MS 25        // Prellfilter (wie Weba-Remote, Review 08.12.2026)
+#define BUTTON_LONG_PRESS_MS 900     // >= 900 ms: STOP (Remote-Semantik)
 
 // ============================================================
-// DEEP SLEEP / WAKE HARDWARE NOTES
+// DEEP SLEEP / WAKE HARDWARE NOTES (v6)
 // ============================================================
-// Timer-based wake:  GPIO16 (D0) MUST be connected to RST on the PCB.
-//                    ESP.deepSleep() uses this path to auto-wake after the timer.
-// 433 MHz wake:      The 433 MHz receiver module drives an optocoupler whose
-//                    output pulls RST low.  The firmware detects this as
-//                    REASON_EXT_SYS_RST and activates the heater.
+// Deep Sleep ist deaktiviert (ESP hing sich historisch auf). Das Cockpit
+// läuft dauerhaft: 5 V kommen über RJ45 vom Kraftwerk, ESP-NOW vom Remote
+// muss jederzeit empfangen werden. Der alte 433-MHz-Wake (Optokoppler auf
+// RST) existiert in v6 nicht mehr – ein RST-Tastendruck löst KEINEN
+// Heizungs-Toggle aus (siehe handleWakeReason in main_optimized.cpp).
 
 // ============================================================
 // TIMING CONFIGURATION (seconds)
