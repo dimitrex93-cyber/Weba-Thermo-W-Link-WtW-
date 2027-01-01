@@ -93,51 +93,60 @@ static inline void drawMonochromeMSB(U8G2& display, uint8_t x, uint8_t y,
 }
 
 static inline void drawEspNowLinkIcon10x10(U8G2& display, uint8_t x, uint8_t y, bool linked) {
-    const uint8_t cx = x + 5;
-    const uint8_t cy = y + 8;
-    const uint8_t upper = U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT;
-
-    display.drawCircle(cx, cy, 1, upper);
-    display.drawCircle(cx, cy, 2, upper);
-    display.drawCircle(cx, cy, 4, upper);
-
+    // Signal-Balken (User-Wahl 01.01.2027): gefuellt = verbunden, Rahmen = getrennt.
     if (linked) {
-        display.drawDisc(cx, cy, 1, U8G2_DRAW_ALL);
+        display.drawBox(x + 1, y + 3, 2, 7);
+        display.drawBox(x + 4, y + 5, 2, 5);
+        display.drawBox(x + 7, y + 7, 2, 3);
     } else {
-        display.drawPixel(cx, cy);
-        display.drawLine(x + 1, y + 9, x + 8, y + 2);
+        display.drawFrame(x + 1, y + 3, 2, 7);
+        display.drawFrame(x + 4, y + 5, 2, 5);
+        display.drawFrame(x + 7, y + 7, 2, 3);
     }
 }
 
 static inline void drawFireIcon14x14(U8G2& display, uint8_t x, uint8_t y, uint8_t fireFrame) {
-    uint8_t wobble = (fireFrame & 0x01) ? 1 : 0;
-    display.drawDisc(x + 6, y + 10, 3, U8G2_DRAW_ALL);
-    display.drawDisc(x + 7, y + 7, 3, U8G2_DRAW_ALL);
-    display.drawDisc(x + 6 + wobble, y + 4, 2, U8G2_DRAW_ALL);
-    display.drawDisc(x + 7, y + 8, 1, U8G2_DRAW_ALL);
+    // Hitzewellen (User-Wahl 01.01.2027): 3 gestapelte Wellen; die Phase
+    // wechselt mit fireFrame und laesst das Muster aufsteigen.
+    const uint8_t off = (fireFrame & 1) ? 0 : 1;
+    const uint8_t y0 = y + off;
+    // Welle 1 (oben)
+    display.drawLine(x + 1, y0 + 5, x + 5, y0 + 2);
+    display.drawLine(x + 5, y0 + 2, x + 9, y0 + 5);
+    display.drawLine(x + 9, y0 + 5, x + 13, y0 + 2);
+    // Welle 2 (mitte)
+    display.drawLine(x + 1, y0 + 9, x + 5, y0 + 6);
+    display.drawLine(x + 5, y0 + 6, x + 9, y0 + 9);
+    display.drawLine(x + 9, y0 + 9, x + 13, y0 + 6);
+    // Welle 3 (unten)
+    display.drawLine(x + 1, y0 + 13, x + 5, y0 + 10);
+    display.drawLine(x + 5, y0 + 10, x + 9, y0 + 13);
+    display.drawLine(x + 9, y0 + 13, x + 13, y0 + 10);
 }
 
 static inline void drawFanIcon14x14(U8G2& display, uint8_t x, uint8_t y, uint8_t frame) {
-    static const int8_t dir[8][2] = {
-        { 0, -6}, { 4, -4}, { 6,  0}, { 4,  4},
-        { 0,  6}, {-4,  4}, {-6,  0}, {-4, -4}
-    };
-
-    const uint8_t idx = frame & 0x07;
-    const uint8_t idx90 = (idx + 2) & 0x07;
-    const uint8_t idx180 = (idx + 4) & 0x07;
-    const uint8_t idx270 = (idx + 6) & 0x07;
-
+    // 4-Blatt-Propeller (User-Wahl 01.01.2027): frame wechselt zwischen
+    // Achsen- und Diagonalstellung -> Dreh-Eindruck in 45-Grad-Schritten.
     const int16_t cx = x + 7;
     const int16_t cy = y + 7;
-
-    display.drawCircle(cx, cy, 6, U8G2_DRAW_ALL);
     display.drawDisc(cx, cy, 1, U8G2_DRAW_ALL);
-
-    display.drawLine(cx, cy, cx + dir[idx][0], cy + dir[idx][1]);
-    display.drawLine(cx, cy, cx + dir[idx90][0], cy + dir[idx90][1]);
-    display.drawLine(cx, cy, cx + dir[idx180][0], cy + dir[idx180][1]);
-    display.drawLine(cx, cy, cx + dir[idx270][0], cy + dir[idx270][1]);
+    if ((frame & 1) == 0) {
+        // Achsen-Blaetter
+        display.drawTriangle(cx, cy, cx - 6, cy - 2, cx - 6, cy + 2);   // links
+        display.drawTriangle(cx, cy, cx + 6, cy - 2, cx + 6, cy + 2);   // rechts
+        display.drawTriangle(cx, cy, cx - 2, cy - 6, cx + 2, cy - 6);   // oben
+        display.drawTriangle(cx, cy, cx - 2, cy + 6, cx + 2, cy + 6);   // unten
+    } else {
+        // Diagonal-Blaetter (45 Grad), je Blatt zwei Dreiecke
+        display.drawTriangle(cx, cy, cx + 4, cy - 4, cx + 4, cy);
+        display.drawTriangle(cx, cy, cx + 4, cy - 4, cx, cy - 4);
+        display.drawTriangle(cx, cy, cx - 4, cy + 4, cx - 4, cy);
+        display.drawTriangle(cx, cy, cx - 4, cy + 4, cx, cy + 4);
+        display.drawTriangle(cx, cy, cx + 4, cy + 4, cx + 4, cy);
+        display.drawTriangle(cx, cy, cx + 4, cy + 4, cx, cy + 4);
+        display.drawTriangle(cx, cy, cx - 4, cy - 4, cx - 4, cy);
+        display.drawTriangle(cx, cy, cx - 4, cy - 4, cx, cy - 4);
+    }
 }
 
 #endif
