@@ -111,6 +111,12 @@ public:
   void setEspNowLinkAlive(bool alive) { espNowLinkAlive = alive; }
   void setCurrentPage(DisplayPage page) { currentPage = page; }
   DisplayPage getCurrentPage() const { return currentPage; }
+
+  // PC-Simulator-Zugriff auf den Framebuffer (inline, kein Overhead in der
+  // Firmware; delegiert an U8g2libs getBufferPtr()).
+  uint8_t* getBufferPtr() {
+    return display.getBufferPtr();
+  }
   
   void updateAutoOff() {
     if (!displayActive) return;
