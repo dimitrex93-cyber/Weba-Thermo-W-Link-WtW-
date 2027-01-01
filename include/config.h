@@ -44,8 +44,13 @@
 // vertauscht (14/12). Für v6 gilt: 12/14 sind NUR noch OLED (SW_I2C).
 #define I2C_SDA 4                    // SDA externer Bus – GPIO4 (D2)
 #define I2C_SCL 5                    // SCL externer Bus – GPIO5 (D1)
-#define OLED_SW_SCL 14               // OLED SW_I2C Clock – GPIO14 (D5)
-#define OLED_SW_SDA 12               // OLED SW_I2C Data  – GPIO12 (D6)
+#define OLED_SW_SCL 12               // OLED SW_I2C Clock – GPIO12 (D6)
+                                     // Hardware-Wahrheit (I2C-Scan 01.01.2027):
+                                     // das HW-364A-OLED antwortet auf 0x3C NUR bei
+                                     // SCL=12/SDA=14 — vorher (14/12) war es vertauscht
+                                     // und blieb dunkel, weil SW_I2C-begin() den ACK
+                                     // nie prüft (u8g2 verwirft das Bit).
+#define OLED_SW_SDA 14               // OLED SW_I2C Data  – GPIO14 (D5)
 #define OLED_ADDR 0x3C               // SSD1306 I2C address
 // Die I2C adresse wird nicht genutzt, die standard adresse im OLED wird verwendet
 // ============================================================

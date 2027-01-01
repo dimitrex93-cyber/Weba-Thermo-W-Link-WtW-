@@ -2,6 +2,7 @@
 #define DISPLAY_MANAGER_H
 
 #include <U8g2lib.h>
+#include <Wire.h>
 #include "config.h"
 #include "types.h"
 #include "Bitmaps.h"
@@ -55,16 +56,30 @@ public:
   DisplayManager() : display(U8G2_R0, OLED_SW_SCL, OLED_SW_SDA, U8X8_PIN_NONE) {}
   
   bool initialize(bool keepOn = false) {
-    // Bei manchen HW-364A-Chargen sind OLED-SCL/SDA vertauscht (D5/D6).
-    // U8g2 prüft beim begin() den I2C-ACK – schlägt er fehl, einmal mit
-    // getauschten Pins probieren, sonst bleibt die Anzeige still dunkel.
-    if (!display.begin()) {
-      u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_CLOCK, OLED_SW_SDA);
-      u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_DATA, OLED_SW_SCL);
-      if (!display.begin()) {
+    // U8g2s SW_I2C-begin() liefert IMMER true: u8x8_byte.c verwirft das
+    // ACK-Bit (i2c_read_bit ohne Rückgabe) — ein "erfolgreiches" begin()
+    // beweist also nichts, und der frühere Pin-Tausch-Fallback konnte nie
+    // greifen. Echte Probe: Wire prüft den ACK korrekt. Hardware-Wahrheit
+    // dieses Boards (I2C-Scan 01.01.2027): OLED antwortet bei SCL=12/SDA=14.
+    uint8_t sda = OLED_SW_SDA;
+    uint8_t scl = OLED_SW_SCL;
+    if (!probeOledOn(sda, scl)) {
+      if (!probeOledOn(scl, sda)) {
         Serial.println("! OLED initialization failed");
         return false;
       }
+      sda = OLED_SW_SCL;   // Paar getauscht (andere Board-Charge)
+      scl = OLED_SW_SDA;
+    }
+    // Wire wieder auf den externen Sensor-Bus zurücklegen (sensors.* laufen
+    // über Wire auf I2C_SDA/I2C_SCL — die Probe hat das umgebogen).
+    Wire.begin(I2C_SDA, I2C_SCL);
+
+    u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_CLOCK, scl);
+    u8x8_SetPin(display.getU8x8(), U8X8_PIN_I2C_DATA, sda);
+    if (!display.begin()) {
+      Serial.println("! OLED begin failed");
+      return false;
     }
     if (keepOn) {
       display.setPowerSave(0);
@@ -145,6 +160,16 @@ public:
   }
   
 private:
+
+  // Echte ACK-Probe auf einem Pin-Paar über die Wire-Bibliothek (die prüft
+  // den ACK im Gegensatz zu U8g2s SW_I2C korrekt). Danach Wire unbedingt
+  // wieder auf den Sensor-Bus legen (macht der Aufrufer in initialize()).
+  static bool probeOledOn(uint8_t sda, uint8_t scl) {
+    Wire.begin(sda, scl);
+    delay(I2C_INIT_DELAY_MS);
+    Wire.beginTransmission(OLED_ADDR);
+    return Wire.endTransmission() == 0;
+  }
 
   void drawPageStatus(const RuntimeState& state) {
     display.drawStr(0, 12, "Weba Thermo W-Link");
